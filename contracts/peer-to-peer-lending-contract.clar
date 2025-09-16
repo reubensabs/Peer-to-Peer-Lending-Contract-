@@ -11,6 +11,9 @@
 (define-constant ERR_ALREADY_REPAID (err u1009))
 (define-constant ERR_INSUFFICIENT_COLLATERAL (err u1010))
 (define-constant ERR_COLLATERAL_SEIZED (err u1011))
+(define-constant ERR_INSURANCE_NOT_FOUND (err u1012))
+(define-constant ERR_INSURANCE_ALREADY_PURCHASED (err u1013))
+(define-constant ERR_INSURANCE_NOT_PURCHASED (err u1014))
 
 (define-data-var loan-counter uint u0)
 
@@ -35,6 +38,18 @@
 
 (define-map collateral-deposits principal uint)
 
+(define-map loan-insurance
+  uint
+  {
+    lender: principal,
+    premium-paid: uint,
+    coverage-amount: uint,
+    purchased-at: uint
+  }
+)
+
+(define-data-var insurance-pool uint u0)
+
 (define-private (get-balance (user principal))
   (default-to u0 (map-get? user-balances user))
 )
@@ -55,6 +70,10 @@
   (+ amount (/ (* amount interest-rate) u10000))
 )
 
+(define-private (calculate-insurance-premium (loan-amount uint))
+  (/ (* loan-amount u300) u10000)
+)
+
 (define-read-only (get-loan (loan-id uint))
   (map-get? loans loan-id)
 )
@@ -65,6 +84,14 @@
 
 (define-read-only (get-user-collateral (user principal))
   (get-collateral user)
+)
+
+(define-read-only (get-loan-insurance (loan-id uint))
+  (map-get? loan-insurance loan-id)
+)
+
+(define-read-only (get-insurance-pool-balance)
+  (var-get insurance-pool)
 )
 
 (define-read-only (get-current-loan-id)
@@ -302,6 +329,52 @@
           acc)
       acc
     )
+  )
+)
+
+(define-public (purchase-insurance (loan-id uint))
+  (let
+    (
+      (loan (unwrap! (map-get? loans loan-id) ERR_LOAN_NOT_FOUND))
+      (premium (calculate-insurance-premium (get amount loan)))
+      (lender-balance (get-balance tx-sender))
+    )
+    (asserts! (is-eq tx-sender (unwrap! (get lender loan) ERR_LOAN_NOT_FUNDED)) ERR_UNAUTHORIZED)
+    (asserts! (is-eq (get status loan) "funded") ERR_LOAN_NOT_FUNDED)
+    (asserts! (is-none (map-get? loan-insurance loan-id)) ERR_INSURANCE_ALREADY_PURCHASED)
+    (asserts! (>= lender-balance premium) ERR_INSUFFICIENT_FUNDS)
+    
+    (set-balance tx-sender (- lender-balance premium))
+    (var-set insurance-pool (+ (var-get insurance-pool) premium))
+    
+    (map-set loan-insurance loan-id {
+      lender: tx-sender,
+      premium-paid: premium,
+      coverage-amount: (get amount loan),
+      purchased-at: stacks-block-height
+    })
+    
+    (ok premium)
+  )
+)
+
+(define-public (claim-insurance (loan-id uint))
+  (let
+    (
+      (loan (unwrap! (map-get? loans loan-id) ERR_LOAN_NOT_FOUND))
+      (insurance (unwrap! (map-get? loan-insurance loan-id) ERR_INSURANCE_NOT_PURCHASED))
+      (current-pool (var-get insurance-pool))
+    )
+    (asserts! (is-eq tx-sender (get lender insurance)) ERR_UNAUTHORIZED)
+    (asserts! (is-eq (get status loan) "defaulted") ERR_LOAN_NOT_FOUND)
+    (asserts! (>= current-pool (get coverage-amount insurance)) ERR_INSUFFICIENT_FUNDS)
+    
+    (set-balance tx-sender (+ (get-balance tx-sender) (get coverage-amount insurance)))
+    (var-set insurance-pool (- current-pool (get coverage-amount insurance)))
+    
+    (map-delete loan-insurance loan-id)
+    
+    (ok (get coverage-amount insurance))
   )
 )
 
