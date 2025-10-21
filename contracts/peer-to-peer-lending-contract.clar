@@ -14,6 +14,10 @@
 (define-constant ERR_INSURANCE_NOT_FOUND (err u1012))
 (define-constant ERR_INSURANCE_ALREADY_PURCHASED (err u1013))
 (define-constant ERR_INSURANCE_NOT_PURCHASED (err u1014))
+(define-constant ERR_REFINANCE_NOT_FOUND (err u1015))
+(define-constant ERR_REFINANCE_ALREADY_EXISTS (err u1016))
+(define-constant ERR_REFINANCE_INVALID_TERMS (err u1017))
+(define-constant ERR_REFINANCE_UNAUTHORIZED (err u1018))
 
 (define-data-var loan-counter uint u0)
 
@@ -45,6 +49,18 @@
     premium-paid: uint,
     coverage-amount: uint,
     purchased-at: uint
+  }
+)
+
+(define-map refinance-requests
+  uint
+  {
+    original-lender: principal,
+    new-lender: principal,
+    new-interest-rate: uint,
+    new-duration: uint,
+    proposed-at: uint,
+    status: (string-ascii 20)
   }
 )
 
@@ -375,6 +391,81 @@
     (map-delete loan-insurance loan-id)
     
     (ok (get coverage-amount insurance))
+  )
+)
+
+(define-read-only (get-refinance-request (loan-id uint))
+  (map-get? refinance-requests loan-id)
+)
+
+(define-public (propose-refinance (loan-id uint) (new-interest-rate uint) (new-duration uint) (new-lender principal))
+  (let
+    (
+      (loan (unwrap! (map-get? loans loan-id) ERR_LOAN_NOT_FOUND))
+      (current-lender (unwrap! (get lender loan) ERR_LOAN_NOT_FUNDED))
+    )
+    (asserts! (is-eq tx-sender (get borrower loan)) ERR_UNAUTHORIZED)
+    (asserts! (is-eq (get status loan) "funded") ERR_LOAN_NOT_FUNDED)
+    (asserts! (is-none (map-get? refinance-requests loan-id)) ERR_REFINANCE_ALREADY_EXISTS)
+    (asserts! (not (is-eq new-lender current-lender)) ERR_REFINANCE_INVALID_TERMS)
+    (asserts! (> new-duration u0) ERR_INVALID_AMOUNT)
+
+    (map-set refinance-requests loan-id {
+      original-lender: current-lender,
+      new-lender: new-lender,
+      new-interest-rate: new-interest-rate,
+      new-duration: new-duration,
+      proposed-at: stacks-block-height,
+      status: "pending"
+    })
+
+    (ok loan-id)
+  )
+)
+
+(define-public (accept-refinance (loan-id uint))
+  (let
+    (
+      (loan (unwrap! (map-get? loans loan-id) ERR_LOAN_NOT_FOUND))
+      (refinance (unwrap! (map-get? refinance-requests loan-id) ERR_REFINANCE_NOT_FOUND))
+      (new-lender-balance (get-balance tx-sender))
+      (original-lender (get original-lender refinance))
+      (loan-amount (get amount loan))
+    )
+    (asserts! (is-eq tx-sender (get new-lender refinance)) ERR_REFINANCE_UNAUTHORIZED)
+    (asserts! (is-eq (get status refinance) "pending") ERR_REFINANCE_NOT_FOUND)
+    (asserts! (>= new-lender-balance loan-amount) ERR_INSUFFICIENT_FUNDS)
+
+    (set-balance tx-sender (- new-lender-balance loan-amount))
+    (set-balance original-lender (+ (get-balance original-lender) loan-amount))
+
+    (map-set loans loan-id
+      (merge loan {
+        lender: (some tx-sender),
+        interest-rate: (get new-interest-rate refinance),
+        duration: (get new-duration refinance),
+        funded-at: (some stacks-block-height)
+      })
+    )
+
+    (map-delete refinance-requests loan-id)
+
+    (ok loan-id)
+  )
+)
+
+(define-public (cancel-refinance (loan-id uint))
+  (let
+    (
+      (loan (unwrap! (map-get? loans loan-id) ERR_LOAN_NOT_FOUND))
+      (refinance (unwrap! (map-get? refinance-requests loan-id) ERR_REFINANCE_NOT_FOUND))
+    )
+    (asserts! (is-eq tx-sender (get borrower loan)) ERR_UNAUTHORIZED)
+    (asserts! (is-eq (get status refinance) "pending") ERR_REFINANCE_NOT_FOUND)
+
+    (map-delete refinance-requests loan-id)
+
+    (ok loan-id)
   )
 )
 
