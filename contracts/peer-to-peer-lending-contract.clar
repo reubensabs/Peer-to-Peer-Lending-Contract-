@@ -18,6 +18,8 @@
 (define-constant ERR_REFINANCE_ALREADY_EXISTS (err u1016))
 (define-constant ERR_REFINANCE_INVALID_TERMS (err u1017))
 (define-constant ERR_REFINANCE_UNAUTHORIZED (err u1018))
+(define-constant ERR_OPEN_LOAN_NOT_EXPIRED (err u1019))
+(define-constant OPEN_LOAN_EXPIRY_BLOCKS u1000)
 
 (define-data-var loan-counter uint u0)
 
@@ -282,6 +284,23 @@
       (merge loan { status: "cancelled" })
     )
     
+    (ok loan-id)
+  )
+)
+
+(define-public (close-expired-open-loan (loan-id uint))
+  (let
+    (
+      (loan (unwrap! (map-get? loans loan-id) ERR_LOAN_NOT_FOUND))
+      (created-at (get created-at loan))
+      (expiration-block (+ created-at OPEN_LOAN_EXPIRY_BLOCKS))
+      (borrower (get borrower loan))
+      (collateral (get collateral-amount loan))
+    )
+    (asserts! (is-eq (get status loan) "open") ERR_LOAN_ALREADY_FUNDED)
+    (asserts! (>= stacks-block-height expiration-block) ERR_OPEN_LOAN_NOT_EXPIRED)
+    (set-collateral borrower (+ (get-collateral borrower) collateral))
+    (map-set loans loan-id (merge loan { status: "expired" }))
     (ok loan-id)
   )
 )
