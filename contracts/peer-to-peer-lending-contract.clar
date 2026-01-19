@@ -495,3 +495,76 @@
     (ok true)
   )
 )
+
+;; Loan Trading Feature
+(define-constant ERR_LOAN_NOT_LISTED (err u1020))
+(define-constant ERR_PRICE_MUST_BE_POSITIVE (err u1021))
+(define-constant ERR_CANNOT_BUY_OWN_LOAN (err u1022))
+
+(define-map loan-listings
+  uint
+  {
+    price: uint,
+    seller: principal
+  }
+)
+
+(define-read-only (get-loan-listing (loan-id uint))
+  (map-get? loan-listings loan-id)
+)
+
+(define-public (list-loan-for-sale (loan-id uint) (price uint))
+  (let
+    (
+      (loan (unwrap! (map-get? loans loan-id) ERR_LOAN_NOT_FOUND))
+      (lender (unwrap! (get lender loan) ERR_LOAN_NOT_FUNDED))
+    )
+    (asserts! (is-eq tx-sender lender) ERR_UNAUTHORIZED)
+    (asserts! (is-eq (get status loan) "funded") ERR_LOAN_NOT_FUNDED)
+    (asserts! (> price u0) ERR_PRICE_MUST_BE_POSITIVE)
+    
+    (map-set loan-listings loan-id {
+      price: price,
+      seller: tx-sender
+    })
+    
+    (ok loan-id)
+  )
+)
+
+(define-public (cancel-loan-listing (loan-id uint))
+  (let
+    (
+      (listing (unwrap! (map-get? loan-listings loan-id) ERR_LOAN_NOT_LISTED))
+    )
+    (asserts! (is-eq tx-sender (get seller listing)) ERR_UNAUTHORIZED)
+    (map-delete loan-listings loan-id)
+    (ok loan-id)
+  )
+)
+
+(define-public (buy-loan (loan-id uint))
+  (let
+    (
+      (listing (unwrap! (map-get? loan-listings loan-id) ERR_LOAN_NOT_LISTED))
+      (loan (unwrap! (map-get? loans loan-id) ERR_LOAN_NOT_FOUND))
+      (buyer-balance (get-balance tx-sender))
+      (price (get price listing))
+      (seller (get seller listing))
+    )
+    (asserts! (not (is-eq tx-sender seller)) ERR_CANNOT_BUY_OWN_LOAN)
+    (asserts! (>= buyer-balance price) ERR_INSUFFICIENT_FUNDS)
+    (asserts! (is-eq (get status loan) "funded") ERR_LOAN_NOT_FUNDED)
+    
+    (set-balance tx-sender (- buyer-balance price))
+    (set-balance seller (+ (get-balance seller) price))
+    
+    (map-set loans loan-id 
+      (merge loan { lender: (some tx-sender) })
+    )
+    
+    (map-delete loan-listings loan-id)
+    
+    (ok loan-id)
+  )
+)
