@@ -19,6 +19,7 @@
 (define-constant ERR_REFINANCE_INVALID_TERMS (err u1017))
 (define-constant ERR_REFINANCE_UNAUTHORIZED (err u1018))
 (define-constant ERR_OPEN_LOAN_NOT_EXPIRED (err u1019))
+(define-constant ERR_INVALID_TRANSFER (err u1020))
 (define-constant OPEN_LOAN_EXPIRY_BLOCKS u1000)
 
 (define-data-var loan-counter uint u0)
@@ -484,6 +485,26 @@
 
     (map-delete refinance-requests loan-id)
 
+    (ok loan-id)
+  )
+)
+
+(define-public (transfer-loan (loan-id uint) (new-lender principal))
+  (let
+    (
+      (loan (unwrap! (map-get? loans loan-id) ERR_LOAN_NOT_FOUND))
+      (current-lender (unwrap! (get lender loan) ERR_LOAN_NOT_FUNDED))
+    )
+    (asserts! (is-eq tx-sender current-lender) ERR_UNAUTHORIZED)
+    (asserts! (is-eq (get status loan) "funded") ERR_LOAN_NOT_FUNDED)
+    (asserts! (is-none (map-get? refinance-requests loan-id)) ERR_INVALID_TRANSFER)
+    (asserts! (not (is-eq new-lender (get borrower loan))) ERR_INVALID_TRANSFER)
+    (asserts! (not (is-eq new-lender current-lender)) ERR_INVALID_TRANSFER)
+    
+    (map-set loans loan-id
+      (merge loan { lender: (some new-lender) })
+    )
+    
     (ok loan-id)
   )
 )
